@@ -16,7 +16,20 @@ export async function getOrCreateProfile(userId) {
     .select()
     .single()
 
-  if (insertError) throw insertError
+  if (insertError) {
+    // 23505 = unique_violation: otra llamada concurrente (p. ej. el doble
+    // efecto de StrictMode en desarrollo) ya creó el perfil primero.
+    if (insertError.code === '23505') {
+      const { data: raceWinner, error: refetchError } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', userId)
+        .single()
+      if (refetchError) throw refetchError
+      return raceWinner
+    }
+    throw insertError
+  }
   return created
 }
 
