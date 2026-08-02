@@ -1,117 +1,54 @@
--- Habit Quest — schema inicial (Sprint 0)
+-- Yomemi — schema inicial (Sprint 0)
 -- Pega este archivo completo en Supabase → SQL Editor → New query → Run.
 --
--- RLS = Row Level Security: reglas a nivel de fila que Postgres aplica
--- automáticamente. Sin ellas, cualquier usuario autenticado podría leer o
--- editar los datos de otros usuarios con solo conocer la URL del proyecto.
--- Cada tabla se activa con ENABLE ROW LEVEL SECURITY y luego se definen
--- policies que dicen "solo puedes tocar las filas donde user_id = tú".
+-- A diferencia de Habit Quest, aquí no hay Supabase Auth: los usuarios se
+-- identifican por su telegram_id, y el único cliente que habla con esta
+-- base de datos es el propio bot, usando la clave "service_role" (privada),
+-- que ignora las políticas de RLS por diseño.
+--
+-- Aun así activamos RLS en todas las tablas SIN crear policies. Efecto:
+-- ni la clave "anon" ni un usuario autenticado por Supabase Auth pueden
+-- leer ni escribir nada aquí, pase lo que pase con esas claves. Solo
+-- service_role (el bot) tiene acceso. Es la barrera correcta cuando el
+-- backend, no el cliente final, es quien decide qué ve cada usuario.
 
 -- ============================================================
--- cycles: cada ciclo de 15 días y su premio
+-- users: una fila por usuario de Telegram
 -- ============================================================
-create table public.cycles (
+create table public.users (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users (id) on delete cascade,
-  cycle_number integer not null,
-  reward_text text not null default '',
-  started_at date not null default current_date,
-  completed_at date,
-  created_at timestamptz not null default now(),
-  unique (user_id, cycle_number)
-);
-
-alter table public.cycles enable row level security;
-
-create policy "cycles: select own" on public.cycles
-  for select using (auth.uid() = user_id);
-
-create policy "cycles: insert own" on public.cycles
-  for insert with check (auth.uid() = user_id);
-
-create policy "cycles: update own" on public.cycles
-  for update using (auth.uid() = user_id);
-
--- ============================================================
--- daily_logs: checkins diarios (3 hábitos + peso) por ciclo
--- ============================================================
-create table public.daily_logs (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users (id) on delete cascade,
-  cycle_id uuid not null references public.cycles (id) on delete cascade,
-  log_date date not null,
-  did_exercise boolean not null default false,
-  ate_well boolean not null default false,
-  did_read boolean not null default false,
-  weight_kg numeric(5, 2),
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  unique (user_id, log_date)
-);
-
-alter table public.daily_logs enable row level security;
-
-create policy "daily_logs: select own" on public.daily_logs
-  for select using (auth.uid() = user_id);
-
-create policy "daily_logs: insert own" on public.daily_logs
-  for insert with check (auth.uid() = user_id);
-
-create policy "daily_logs: update own" on public.daily_logs
-  for update using (auth.uid() = user_id);
-
--- ============================================================
--- ritual_videos: el vídeo "por qué hago esto" (uno por usuario, sin galería)
--- ============================================================
-create table public.ritual_videos (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null unique references auth.users (id) on delete cascade,
-  storage_path text not null,
+  telegram_id bigint not null unique,
+  telegram_username text,
+  purpose_audio_file_id text,
   created_at timestamptz not null default now()
 );
 
-alter table public.ritual_videos enable row level security;
-
-create policy "ritual_videos: select own" on public.ritual_videos
-  for select using (auth.uid() = user_id);
-
-create policy "ritual_videos: insert own" on public.ritual_videos
-  for insert with check (auth.uid() = user_id);
-
-create policy "ritual_videos: update own" on public.ritual_videos
-  for update using (auth.uid() = user_id);
-
-create policy "ritual_videos: delete own" on public.ritual_videos
-  for delete using (auth.uid() = user_id);
+alter table public.users enable row level security;
 
 -- ============================================================
--- Storage: bucket privado para los vídeos ritual
--- Cada usuario sube a una carpeta con su propio user id como prefijo
--- (ej. "3fa2.../ritual.mp4"), y la policy solo deja tocar esa carpeta.
+-- screenshots: capturas de apps de terceros (Strava, MyFitnessPal, báscula...)
+-- parsed_data guarda lo que extrae el vision API (formato aún no fijado)
 -- ============================================================
-insert into storage.buckets (id, name, public)
-values ('ritual-videos', 'ritual-videos', false);
+create table public.screenshots (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users (id) on delete cascade,
+  telegram_file_id text not null,
+  source_app text,
+  parsed_data jsonb,
+  created_at timestamptz not null default now()
+);
 
-create policy "ritual-videos: select own folder" on storage.objects
-  for select using (
-    bucket_id = 'ritual-videos'
-    and (storage.foldername(name))[1] = auth.uid()::text
-  );
+alter table public.screenshots enable row level security;
 
-create policy "ritual-videos: insert own folder" on storage.objects
-  for insert with check (
-    bucket_id = 'ritual-videos'
-    and (storage.foldername(name))[1] = auth.uid()::text
-  );
+-- ============================================================
+-- reflections: respuestas del usuario a "¿por qué falló/avanzó hoy?"
+-- ============================================================
+create table public.reflections (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users (id) on delete cascade,
+  prompt text not null,
+  response_text text,
+  created_at timestamptz not null default now()
+);
 
-create policy "ritual-videos: update own folder" on storage.objects
-  for update using (
-    bucket_id = 'ritual-videos'
-    and (storage.foldername(name))[1] = auth.uid()::text
-  );
-
-create policy "ritual-videos: delete own folder" on storage.objects
-  for delete using (
-    bucket_id = 'ritual-videos'
-    and (storage.foldername(name))[1] = auth.uid()::text
-  );
+alter table public.reflections enable row level security;
